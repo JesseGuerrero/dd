@@ -6,7 +6,7 @@ plugins {
 application {
     group = "soundeffects"
     version = "1.0.0"
-    mainClass.set("soundeffects.Main")
+    mainClass.set(project.findProperty("mainClass")?.toString() ?: "soundeffects.Main")
 }
 
 java {
@@ -23,4 +23,9 @@ dependencies {
     implementation("rs.darkan:core:2.0.5")
     implementation("com.google.code.gson:gson:2.12.1")
     implementation("com.google.guava:guava:33.4.0-jre")
+}
+
+tasks.named<JavaExec>("run") {
+    systemProperties(project.properties.filterKeys { it in setOf("cache", "server", "dataDir", "port") }
+        .mapValues { it.value.toString() })
 }

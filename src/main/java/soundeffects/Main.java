@@ -1,101 +1,40 @@
 package soundeffects;
 
-import com.google.gson.JsonElement;
-import com.google.gson.JsonObject;
-import com.google.gson.JsonParser;
+import com.google.gson.*;
 import com.rs.cache.Cache;
 import com.rs.cache.IndexType;
 import com.rs.cache.Store;
-import com.rs.cache.loaders.ItemDefinitions;
 import com.rs.cache.loaders.sound.SoundEffect;
 import com.sun.net.httpserver.HttpServer;
 
 import java.io.*;
 import java.net.InetSocketAddress;
 import java.nio.file.*;
-import java.nio.file.attribute.BasicFileAttributes;
 import java.util.*;
-import java.util.regex.*;
 
 public class Main {
 
-    private static final String CACHE_PATH = "/home/jesse/darkan-worlds/cache";
-    private static final String NPC_DATA_PATH = "/home/jesse/darkan-worlds/world-server/data/npcs";
-    private static final String ITEM_CONFIG_PATH = "/home/jesse/darkan-worlds/world-server/data/items/config.json";
-    private static final String JAVA_SRC_PATH = "/home/jesse/darkan-worlds/world-server/src/main/java/com/rs";
-    private static final String WORLD_SERVER_PATH = "/home/jesse/darkan-worlds/world-server";
-    private static final int PORT = 40060;
+    private static final String CACHE_PATH = System.getProperty("cache", "data/../cache");
+    private static final String DATA_DIR = System.getProperty("dataDir", "data");
+    private static final int PORT = Integer.parseInt(System.getProperty("port", "40060"));
 
     private static List<Integer> soundIds;
-    private static Map<String, Map<Integer, List<String>>> categoryMap;
+    private static Map<String, Integer> categoryCounts;
     private static Map<Integer, List<String>> usageMap;
-    private static List<NpcEntry> npcEntries;
-    private static List<EquipEntry> equipEntries;
+    private static List<JsonObject> npcEntries;
+    private static List<JsonObject> equipEntries;
     private static String commitHash;
 
-    private static final String[] NPC_CATEGORIES = {"attackSound", "defendSound", "deathSound"};
-    private static final String[] JAVA_FUNCTIONS = {"soundEffect", "playSoundEffect", "playSound"};
-    private static final String[] EQUIP_FIELDS = {"equipSound", "dropSound", "defendSound", "attackSounds"};
-
-    record NpcEntry(String name, String path, int attackSound, int defendSound, int deathSound) {
-        boolean hasAttack() { return attackSound >= 0; }
-        boolean hasDefend() { return defendSound >= 0; }
-        boolean hasDeath() { return deathSound >= 0; }
-        int soundCount() { return (hasAttack() ? 1 : 0) + (hasDefend() ? 1 : 0) + (hasDeath() ? 1 : 0); }
-        List<String> missing() {
-            List<String> m = new ArrayList<>();
-            if (!hasAttack()) m.add("attackSound");
-            if (!hasDefend()) m.add("defendSound");
-            if (!hasDeath()) m.add("deathSound");
-            return m;
-        }
-    }
-
-    record EquipEntry(int id, String name, int equipSound, boolean hasAttackSounds) {
-        static final int DEFAULT_EQUIP = 2240;
-        boolean hasCustomEquip() { return equipSound >= 0 && equipSound != DEFAULT_EQUIP; }
-        boolean isWeapon() { return hasAttackSounds; }
-        int expectedCount() { return isWeapon() ? 2 : 1; } // weapons: equip+attack, others: equip
-        int soundCount() {
-            int c = hasCustomEquip() ? 1 : 0;
-            if (isWeapon()) c += 1;
-            return c;
-        }
-        List<String> missing() {
-            List<String> m = new ArrayList<>();
-            if (!hasCustomEquip()) m.add("equipSound");
-            return m;
-        }
-    }
+    private static final int DEFAULT_EQUIP = 2240;
 
     public static void main(String[] args) throws Exception {
-        System.out.println("Loading cache...");
+        System.out.println("Loading cache from: " + CACHE_PATH);
         Cache.STORE = new Store(CACHE_PATH + File.separator, false);
 
-        System.out.println("Scanning sound effects...");
-        soundIds = new ArrayList<>();
-        int lastId = Cache.STORE.getIndex(IndexType.SOUND_EFFECTS).getLastArchiveId();
-        for (int i = 0; i <= lastId; i++) {
-            if (Cache.STORE.getIndex(IndexType.SOUND_EFFECTS).archiveExists(i))
-                soundIds.add(i);
-        }
-        System.out.println("Found " + soundIds.size() + " sound effects");
-
-        commitHash = getCommitHash();
-
-        System.out.println("Scanning usage in world-server...");
-        categoryMap = new LinkedHashMap<>();
-        for (String c : NPC_CATEGORIES) categoryMap.put(c, new HashMap<>());
-        for (String c : JAVA_FUNCTIONS) categoryMap.put(c, new HashMap<>());
-        usageMap = new HashMap<>();
-        npcEntries = new ArrayList<>();
-        equipEntries = new ArrayList<>();
-        if (Files.exists(Path.of(NPC_DATA_PATH))) scanNpcData();
-        if (Files.exists(Path.of(JAVA_SRC_PATH))) scanJavaSource();
-        if (Files.exists(Path.of(ITEM_CONFIG_PATH))) scanEquipmentData();
-        npcEntries.sort(Comparator.comparing(NpcEntry::name, String.CASE_INSENSITIVE_ORDER));
-        equipEntries.sort(Comparator.comparing(EquipEntry::name, String.CASE_INSENSITIVE_ORDER));
-        System.out.println("Found " + usageMap.size() + " used sound IDs, " + npcEntries.size() + " NPCs, " + equipEntries.size() + " items");
+        System.out.println("Loading data from: " + DATA_DIR);
+        loadData();
+        System.out.println("Loaded " + soundIds.size() + " sound IDs, " + usageMap.size() + " used, "
+                + npcEntries.size() + " NPCs, " + equipEntries.size() + " items");
 
         HttpServer server = HttpServer.create(new InetSocketAddress("0.0.0.0", PORT), 0);
         server.createContext("/", ex -> serve(ex, buildSoundPage()));
@@ -117,7 +56,38 @@ public class Main {
             }
         });
         server.start();
-        System.out.println("Server running at http://localhost:" + PORT);
+        System.out.println("Server running at http://0.0.0.0:" + PORT);
+    }
+
+    private static void loadData() throws IOException {
+        Gson gson = new Gson();
+
+        // soundids.json
+        JsonObject soundData = JsonParser.parseReader(new FileReader(DATA_DIR + "/soundids.json")).getAsJsonObject();
+        commitHash = soundData.get("commitHash").getAsString();
+        soundIds = new ArrayList<>();
+        for (JsonElement e : soundData.getAsJsonArray("ids")) soundIds.add(e.getAsInt());
+        categoryCounts = new LinkedHashMap<>();
+        for (var e : soundData.getAsJsonObject("categoryCounts").entrySet())
+            categoryCounts.put(e.getKey(), e.getValue().getAsInt());
+        usageMap = new HashMap<>();
+        for (var e : soundData.getAsJsonObject("usage").entrySet()) {
+            List<String> locs = new ArrayList<>();
+            for (JsonElement loc : e.getValue().getAsJsonArray()) locs.add(loc.getAsString());
+            usageMap.put(Integer.parseInt(e.getKey()), locs);
+        }
+
+        // npcs.json
+        npcEntries = new ArrayList<>();
+        for (JsonElement e : JsonParser.parseReader(new FileReader(DATA_DIR + "/npcs.json")).getAsJsonArray())
+            npcEntries.add(e.getAsJsonObject());
+        npcEntries.sort(Comparator.comparing(o -> o.get("name").getAsString().toLowerCase()));
+
+        // equipment.json
+        equipEntries = new ArrayList<>();
+        for (JsonElement e : JsonParser.parseReader(new FileReader(DATA_DIR + "/equipment.json")).getAsJsonArray())
+            equipEntries.add(e.getAsJsonObject());
+        equipEntries.sort(Comparator.comparing(o -> o.get("name").getAsString().toLowerCase()));
     }
 
     private static void serve(com.sun.net.httpserver.HttpExchange ex, String html) throws IOException {
@@ -125,118 +95,6 @@ public class Main {
         ex.getResponseHeaders().set("Content-Type", "text/html");
         ex.sendResponseHeaders(200, page.length);
         try (OutputStream os = ex.getResponseBody()) { os.write(page); }
-    }
-
-    private static String getCommitHash() {
-        try {
-            Process p = new ProcessBuilder("git", "rev-parse", "--short", "HEAD")
-                    .directory(new File(WORLD_SERVER_PATH)).start();
-            String hash = new String(p.getInputStream().readAllBytes()).trim();
-            p.waitFor();
-            return hash.isEmpty() ? "unknown" : hash;
-        } catch (Exception e) {
-            return "unknown";
-        }
-    }
-
-    private static void addUsage(String category, int id, String location) {
-        categoryMap.get(category).computeIfAbsent(id, k -> new ArrayList<>()).add(location);
-        usageMap.computeIfAbsent(id, k -> new ArrayList<>()).add(location + " (" + category + ")");
-    }
-
-    private static int extractSoundField(String content, String field) {
-        Matcher m = Pattern.compile("\"" + field + "\"\\s*:\\s*(-?\\d+)").matcher(content);
-        return m.find() ? Integer.parseInt(m.group(1)) : -1;
-    }
-
-    private static String extractName(String content, String filename) {
-        Matcher m = Pattern.compile("\"names\"\\s*:\\s*\\[\\s*\"([^\"]+)\"").matcher(content);
-        if (m.find()) return m.group(1);
-        return filename.replaceAll("\\.json$", "").replace('_', ' ');
-    }
-
-    private static void scanNpcData() throws IOException {
-        Path root = Path.of(NPC_DATA_PATH);
-        Path combatdefsRoot = root.resolve("combatdefs");
-        Pattern pattern = Pattern.compile("\"(attackSound|defendSound|deathSound)\"\\s*:\\s*(-?\\d+)");
-        Files.walkFileTree(root, new SimpleFileVisitor<>() {
-            @Override
-            public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
-                if (!file.toString().endsWith(".json")) return FileVisitResult.CONTINUE;
-                try {
-                    String content = Files.readString(file);
-                    String rel = "data/npcs/" + root.relativize(file).toString().replace('\\', '/');
-                    Matcher m = pattern.matcher(content);
-                    while (m.find()) {
-                        int id = Integer.parseInt(m.group(2));
-                        if (id >= 0) addUsage(m.group(1), id, rel);
-                    }
-                    if (file.startsWith(combatdefsRoot)) {
-                        int attack = extractSoundField(content, "attackSound");
-                        int defend = extractSoundField(content, "defendSound");
-                        int death = extractSoundField(content, "deathSound");
-                        String name = extractName(content, file.getFileName().toString());
-                        String path = combatdefsRoot.relativize(file).toString().replace('\\', '/');
-                        npcEntries.add(new NpcEntry(name, path, attack, defend, death));
-                    }
-                } catch (IOException ignored) {}
-                return FileVisitResult.CONTINUE;
-            }
-        });
-    }
-
-    private static void scanJavaSource() throws IOException {
-        Path root = Path.of(JAVA_SRC_PATH);
-        Path base = Path.of(WORLD_SERVER_PATH);
-        Pattern pattern = Pattern.compile(
-                "(soundEffect|playSoundEffect|playSound)\\s*\\((?:[^,)]*,\\s*)?(-?\\d+)"
-        );
-        Files.walkFileTree(root, new SimpleFileVisitor<>() {
-            @Override
-            public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
-                if (!file.toString().endsWith(".java")) return FileVisitResult.CONTINUE;
-                try {
-                    String content = Files.readString(file);
-                    Matcher m = pattern.matcher(content);
-                    String rel = base.relativize(file).toString().replace('\\', '/');
-                    while (m.find()) {
-                        int id = Integer.parseInt(m.group(2));
-                        if (id >= 0) addUsage(m.group(1), id, rel);
-                    }
-                } catch (IOException ignored) {}
-                return FileVisitResult.CONTINUE;
-            }
-        });
-    }
-
-    private static void scanEquipmentData() throws IOException {
-        JsonObject root = JsonParser.parseReader(new FileReader(ITEM_CONFIG_PATH)).getAsJsonObject();
-        for (var entry : root.entrySet()) {
-            int itemId = Integer.parseInt(entry.getKey());
-            ItemDefinitions def = ItemDefinitions.getDefs(itemId);
-            if (def == null || def.getEquipSlot() == -1) continue; // skip non-equippable
-            JsonObject obj = entry.getValue().getAsJsonObject();
-            String name = def.getName() != null && !def.getName().equals("null") ? def.getName() :
-                    obj.has("uidName") ? obj.get("uidName").getAsString().replace('_', ' ') : "item " + itemId;
-            int equipSound = obj.has("equipSound") ? obj.get("equipSound").getAsInt() : -1;
-            if (equipSound > 0)
-                usageMap.computeIfAbsent(equipSound, k -> new ArrayList<>())
-                        .add("item " + itemId + " " + name + " (equipSound)");
-            boolean hasAttackSounds = false;
-            if (obj.has("attackSounds") && obj.get("attackSounds").isJsonObject()) {
-                JsonObject atkSounds = obj.getAsJsonObject("attackSounds");
-                if (!atkSounds.entrySet().isEmpty()) {
-                    hasAttackSounds = true;
-                    for (var as : atkSounds.entrySet()) {
-                        int sid = as.getValue().getAsInt();
-                        if (sid > 0)
-                            usageMap.computeIfAbsent(sid, k -> new ArrayList<>())
-                                    .add("item " + itemId + " " + name + " (attackSound)");
-                    }
-                }
-            }
-            equipEntries.add(new EquipEntry(itemId, name, equipSound, hasAttackSounds));
-        }
     }
 
     private static String escapeHtml(String s) {
@@ -352,13 +210,15 @@ public class Main {
                 <h3>NPC Combat Defs</h3>
             """);
 
-        for (String cat : NPC_CATEGORIES) {
-            int count = categoryMap.get(cat).size();
+        String[] npcCats = {"attackSound", "defendSound", "deathSound"};
+        for (String cat : npcCats) {
+            int count = categoryCounts.getOrDefault(cat, 0);
             sb.append("<div class=\"stat-row npc-row\"><span class=\"label\">" + cat + "</span><span class=\"count\">" + count + "</span></div>\n");
         }
         sb.append("<h3>Java Functions</h3>\n");
-        for (String cat : JAVA_FUNCTIONS) {
-            int count = categoryMap.get(cat).size();
+        String[] javaFuncs = {"soundEffect", "playSoundEffect", "playSound"};
+        for (String cat : javaFuncs) {
+            int count = categoryCounts.getOrDefault(cat, 0);
             sb.append("<div class=\"stat-row func-row\"><span class=\"label\">" + cat + "</span><span class=\"count\">" + count + "</span></div>\n");
         }
         sb.append("<div class=\"stat-row total-row\"><span class=\"label\">Total Used</span><span class=\"count\">" + usedCount + "</span></div>\n");
@@ -373,9 +233,8 @@ public class Main {
         for (int id : soundIds) {
             List<String> locations = usageMap.get(id);
             if (locations != null) {
-                List<String> unique = new ArrayList<>(new LinkedHashSet<>(locations));
                 StringBuilder tip = new StringBuilder();
-                for (String loc : unique) tip.append(escapeHtml(loc)).append("\n");
+                for (String loc : locations) tip.append(escapeHtml(loc)).append("\n");
                 sb.append("<button class=\"used\" data-tip=\"" + tip.toString().trim().replace("\"", "&quot;") + "\" onclick=\"play(this," + id + ")\">" + id + "</button>\n");
             } else {
                 sb.append("<button class=\"unused\" onclick=\"play(this," + id + ")\">" + id + "</button>\n");
@@ -403,8 +262,10 @@ public class Main {
 
     private static String buildNpcPage() {
         int allThree = 0, partial = 0, none = 0;
-        for (NpcEntry npc : npcEntries) {
-            int c = npc.soundCount();
+        for (JsonObject npc : npcEntries) {
+            int c = (npc.get("attackSound").getAsInt() >= 0 ? 1 : 0)
+                    + (npc.get("defendSound").getAsInt() >= 0 ? 1 : 0)
+                    + (npc.get("deathSound").getAsInt() >= 0 ? 1 : 0);
             if (c == 3) allThree++;
             else if (c > 0) partial++;
             else none++;
@@ -429,16 +290,22 @@ public class Main {
         sb.append(nav("/npcs"));
         sb.append("<div class=\"grid13\">\n");
 
-        for (NpcEntry npc : npcEntries) {
-            int c = npc.soundCount();
+        for (JsonObject npc : npcEntries) {
+            String name = npc.get("name").getAsString();
+            String path = npc.get("path").getAsString();
+            int a = npc.get("attackSound").getAsInt(), d = npc.get("defendSound").getAsInt(), dt = npc.get("deathSound").getAsInt();
+            int c = (a >= 0 ? 1 : 0) + (d >= 0 ? 1 : 0) + (dt >= 0 ? 1 : 0);
             if (c == 3) {
-                sb.append("<button class=\"item-all small\">" + escapeHtml(npc.name()) + "</button>\n");
+                sb.append("<button class=\"item-all small\">" + escapeHtml(name) + "</button>\n");
             } else if (c > 0) {
-                String missing = String.join(", ", npc.missing());
-                String tip = "Missing: " + escapeHtml(missing) + "\n" + escapeHtml(npc.path());
-                sb.append("<button class=\"item-partial small\" data-tip=\"" + tip.replace("\"", "&quot;") + "\">" + escapeHtml(npc.name()) + "</button>\n");
+                List<String> missing = new ArrayList<>();
+                if (a < 0) missing.add("attackSound");
+                if (d < 0) missing.add("defendSound");
+                if (dt < 0) missing.add("deathSound");
+                String tip = "Missing: " + String.join(", ", missing) + "\n" + escapeHtml(path);
+                sb.append("<button class=\"item-partial small\" data-tip=\"" + tip.replace("\"", "&quot;") + "\">" + escapeHtml(name) + "</button>\n");
             } else {
-                sb.append("<button class=\"item-none small\">" + escapeHtml(npc.name()) + "</button>\n");
+                sb.append("<button class=\"item-none small\">" + escapeHtml(name) + "</button>\n");
             }
         }
 
@@ -450,10 +317,14 @@ public class Main {
 
     private static String buildEquipPage() {
         int complete = 0, partial = 0, none = 0;
-        for (EquipEntry eq : equipEntries) {
-            int c = eq.soundCount();
-            if (c == eq.expectedCount()) complete++;
-            else if (c > 0) partial++;
+        for (JsonObject eq : equipEntries) {
+            int equipSound = eq.get("equipSound").getAsInt();
+            boolean hasAttack = eq.get("hasAttackSounds").getAsBoolean();
+            boolean hasCustomEquip = equipSound >= 0 && equipSound != DEFAULT_EQUIP;
+            int expected = hasAttack ? 2 : 1;
+            int count = (hasCustomEquip ? 1 : 0) + (hasAttack ? 1 : 0);
+            if (count == expected) complete++;
+            else if (count > 0) partial++;
             else none++;
         }
 
@@ -476,18 +347,23 @@ public class Main {
         sb.append(nav("/equipment"));
         sb.append("<div class=\"grid13\">\n");
 
-        for (EquipEntry eq : equipEntries) {
-            int c = eq.soundCount();
-            if (c == eq.expectedCount()) {
-                sb.append("<button class=\"item-all small\">" + escapeHtml(eq.name()) + "</button>\n");
-            } else if (c > 0) {
-                String missing = String.join(", ", eq.missing());
-                String tip = "ID: " + eq.id() + "\nMissing: " + escapeHtml(missing);
-                sb.append("<button class=\"item-partial small\" data-tip=\"" + tip.replace("\"", "&quot;") + "\">" + escapeHtml(eq.name()) + "</button>\n");
+        for (JsonObject eq : equipEntries) {
+            String name = eq.get("name").getAsString();
+            int itemId = eq.get("id").getAsInt();
+            int equipSound = eq.get("equipSound").getAsInt();
+            boolean hasAttack = eq.get("hasAttackSounds").getAsBoolean();
+            boolean hasCustomEquip = equipSound >= 0 && equipSound != DEFAULT_EQUIP;
+            int expected = hasAttack ? 2 : 1;
+            int count = (hasCustomEquip ? 1 : 0) + (hasAttack ? 1 : 0);
+
+            if (count == expected) {
+                sb.append("<button class=\"item-all small\">" + escapeHtml(name) + "</button>\n");
             } else {
-                String missing = String.join(", ", eq.missing());
-                String tip = "ID: " + eq.id() + "\nMissing: " + escapeHtml(missing);
-                sb.append("<button class=\"item-none small\" data-tip=\"" + tip.replace("\"", "&quot;") + "\">" + escapeHtml(eq.name()) + "</button>\n");
+                List<String> missing = new ArrayList<>();
+                if (!hasCustomEquip) missing.add("equipSound");
+                String tip = "ID: " + itemId + "\nMissing: " + String.join(", ", missing);
+                String cls = count > 0 ? "item-partial" : "item-none";
+                sb.append("<button class=\"" + cls + " small\" data-tip=\"" + tip.replace("\"", "&quot;") + "\">" + escapeHtml(name) + "</button>\n");
             }
         }
 
