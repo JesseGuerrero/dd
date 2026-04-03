@@ -90,9 +90,9 @@ public class Main {
         usageMap = new HashMap<>();
         npcEntries = new ArrayList<>();
         equipEntries = new ArrayList<>();
-        scanNpcData();
-        scanJavaSource();
-        scanEquipmentData();
+        if (Files.exists(Path.of(NPC_DATA_PATH))) scanNpcData();
+        if (Files.exists(Path.of(JAVA_SRC_PATH))) scanJavaSource();
+        if (Files.exists(Path.of(ITEM_CONFIG_PATH))) scanEquipmentData();
         npcEntries.sort(Comparator.comparing(NpcEntry::name, String.CASE_INSENSITIVE_ORDER));
         equipEntries.sort(Comparator.comparing(EquipEntry::name, String.CASE_INSENSITIVE_ORDER));
         System.out.println("Found " + usageMap.size() + " used sound IDs, " + npcEntries.size() + " NPCs, " + equipEntries.size() + " items");
